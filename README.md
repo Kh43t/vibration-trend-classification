@@ -19,17 +19,25 @@ How it works, in order:
    from level estimates.
 3. **Epochs.** Clean readings are binned into 7-day epoch medians
    (one-reading epochs carry no level estimate).
-4. **Spike.** Elevated readings are clustered at the reading level; a
-   cluster must hold its level, not decay like a restart transient, must
-   not be a recurring operating level, and must return below half-height
-   afterwards.
+4. **Spike.** Elevated readings are clustered at the reading level, then
+   each cluster is trimmed to its core — the longest run above half of
+   its own 90th-percentile peak — so a decaying tail from a partial
+   recovery cannot dilute the peak or stretch the cluster to the end of
+   the series and hide the return. A cluster must hold its level, not
+   decay like a restart transient, must not be a recurring operating
+   level, must return below half-height afterwards, and the series must
+   end below half-height (a "return" that is only a dip inside a rise
+   does not count).
 5. **Step.** Every split is scored on the jump size after removing drift
    from both sides; the best few are verified at the reading level (the
-   week before the split at the pre level, the week after at the post
-   level), which separates a step from a rise or a spike.
-6. **Rise.** A steady climb of the end level above the baseline, fitted
-   with a Theil-Sen line through the climb's middle band; the onset is
-   where that line crosses the low level.
+   week before the split at the pre level, the week after the post level
+   — the post window starts 3 days after the split so a finite ramp has
+   finished climbing), which separates a step from a rise or a spike.
+6. **Rise.** A steady climb of the end level above the baseline. The
+   onset is the median of three estimators — a Theil-Sen line through
+   the climb's middle band, a threshold crossing of the epoch levels,
+   and the same crossing on 3-epoch smoothed levels — because each is
+   biased a different way by the shape of the climb.
 7. **Rule C.** A short elevated tail (2-5 readings) with nothing else
    confirmed, and only when the departure is confined to the tail and
    the evidence window is under 7 days, is `insufficient_data`.
