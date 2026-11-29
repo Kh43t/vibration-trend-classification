@@ -1,38 +1,12 @@
 """Vibration trend classification and onset estimation.
 
-Reads one JSON line {"timestamps", "values"} per .in file in
-MAKEFUN_INPUT_DIR and writes one JSON line {"label", "onset_time"} per
-matching .out file in MAKEFUN_OUTPUT_DIR.
+Reads {"timestamps", "values"} per .in file in MAKEFUN_INPUT_DIR,
+writes {"label", "onset_time"} per matching .out in MAKEFUN_OUTPUT_DIR.
 
-Approach: everything is done in log10 amplitude, where the sensor's
-multiplicative effects become additive, and levels are compared through
-7-day epoch medians, so daily/weekly cycles and weekday operating levels
-average out instead of masquerading as trends.
-
-  1. Live/floor split. Inactive periods log a low absolute floor. The
-     split is the widest valley between the low cluster and the live
-     cluster, then a time-window pass drops any reading sitting far
-     below the live readings around it in time.
-  2. Hampel pass. A reading is a glitch when it towers over the live
-     readings within a couple of days of it while those neighbours agree
-     with each other. Glitches still count as timestamps for the
-     insufficient-data rules, but never as levels.
-  3. Rules A/B on the live timestamps (glitches included).
-  4. Epoch table. Live, de-glitched readings are summarised per 7-day
-     epoch (median level, median time, count). All shape decisions are
-     made on epochs; readings are only used to refine an onset.
-  5. Spike scan: the highest epoch, expanded to its half-height run,
-     must last several days at reading level and be followed by epochs
-     back below half height.
-  6. Step scan: the split whose level jump survives after removing the
-     drift on both sides, with the jump concentrated in one place.
-  7. Rise test: the end sits clearly above the baseline and a steady
-     climb explains at least half of that difference; the onset is
-     where a line through the clearly risen epochs meets the baseline.
-  8. Rule C: a short elevated tail at the very end, with the brief's
-     time test, and only when it is not a restart transient, not a
-     return to an earlier high regime, and not a lone glitch.
-  9. Otherwise no_change.
+Log10 amplitude turns multiplicative sensor effects additive; 7-day
+epoch medians average out daily/weekly cycles and weekday levels.
+Pipeline: live/floor split, Hampel glitch pass, rules A/B, epoch
+table, then spike, step, rise, rule C, else no_change.
 """
 import json
 import math
@@ -129,8 +103,6 @@ def live_readings(t, y):
             for i in range(n):
                 if y[i] < cut:
                     live[i] = False
-    # Time-window pass: compare each live reading with live readings
-    # within three days on either side.
     for _ in range(2):
         idx = [i for i in range(n) if live[i]]
         tt = [t[i] for i in idx]
@@ -173,9 +145,6 @@ def epoch_table(tx, yx):
     for k in sorted(buckets):
         pts = buckets[k]
         if len(pts) < 2:
-            # A one-reading epoch is noise, not a level: its readings
-            # still count for onsets and support, but the epoch itself
-            # carries no level estimate.
             continue
         keys.append(k)
         et.append(median([p[0] for p in pts]))
@@ -221,7 +190,6 @@ def classify(t, v):
     e = len(et)
     if e < 3:
         return "insufficient_data", None
-    # Noise scale from readings around their own epoch level.
     pos = {k: i for i, k in enumerate(ekeys)}
     res = []
     start = cx[0]
@@ -230,9 +198,6 @@ def classify(t, v):
         if j is not None:
             res.append(abs(vv - ey[j]))
     sigma = max(0.015, 1.4826 * median(res))
-    # Baseline: the lowest early epochs (one epoch can be lifted by a
-    # restart transient, so take the median of the three lowest of the
-    # first five); end level: the last three epochs.
     base = median(sorted(ey[:5])[:3])
     end = median(ey[-3:])
     delta = end - base
@@ -275,9 +240,6 @@ def classify(t, v):
         second = [p[1] for p in cl if p[0] > mid_t]
         if second and median(second) < base + 0.5 * (peak_med - base):
             continue  # decays: a restart transient, not a plateau
-        # A recurring operating level repeats at the same height all
-        # series; a spike is a one-off. Reject a cluster whose height
-        # recurs in other clusters.
         repeats = 0
         for other in clusters:
             if other is cl or len(other) < 4:
@@ -287,12 +249,6 @@ def classify(t, v):
         if repeats >= 2:
             continue
         half = base + 0.5 * (peak_med - base)
-        # Recovery and grounding must be levels, not single readings:
-        # one noisy dip after a step, or one low day before a rise,
-        # must not fake a return. Use the median of the readings in
-        # the six weeks on each side of the cluster (all readings on
-        # that side when the window is nearly empty, e.g. after a
-        # long inactive gap).
         before = [cy[i] for i in range(len(cx))
                   if cl[0][0] - 42.0 <= cx[i] < cl[0][0]]
         if len(before) < 2:
@@ -335,9 +291,6 @@ def classify(t, v):
                                1.0 / max(1, sum(ec[k:]))) * 1.5
         if d <= max(0.05, 4.0 * se):
             continue
-        # Drift on each side, skipping the epoch next to the split so a
-        # finite ramp cannot count as drift: the level change across a
-        # side, from its first two epochs to its last two.
         def side_drift(lo, hi):
             if hi - lo < 4:
                 return 0.0
@@ -409,16 +362,10 @@ def classify(t, v):
     if 2 <= tail <= 5:
         tail_med = median(cy[j:])
         earlier = [ey[i] for i in range(e) if et[i] < cx[j] - 1.0]
-        # The departure must be confined to the tail: the readings
-        # just before it sit at base. A sustained rise's tail is the
-        # top of a long climb, not a departure that starts there.
         pre_read = cy[max(0, j - 3):j]
         confined = (not pre_read or
                     median(pre_read) < base_c + max(0.05, 2.0 * sigma))
         if confined and (not earlier or max(earlier) < tail_med - 0.05):
-            # A restart transient decays across the tail; a genuine
-            # tail departure holds its level. Compare the tail's two
-            # halves, so one noisy reading cannot fake a decay.
             h = max(1, tail // 2)
             decaying = median(cy[j:j + h]) - median(cy[j + h:]) > 0.10
             if not decaying:
